@@ -1,0 +1,318 @@
+{
+  "name": "Zsh Code Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ba919c1a-bdca-4232-aae8-225eaaae5a1d",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -176,
+        -48
+      ],
+      "id": "4b8eacae-ccc9-42a2-bcc7-af00b02192dd",
+      "name": "Webhook1",
+      "webhookId": "ba919c1a-bdca-4232-aae8-225eaaae5a1d"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-5-mini"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        368,
+        288
+      ],
+      "id": "130209e4-d802-46bb-bd01-490bcf481cbd",
+      "name": "OpenAI Chat Model",
+      "credentials": {
+        "openAiApi": {
+          "id": "CyPie1hJwlirBwgS",
+          "name": "OpenAI account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Original task:\n{{$('Webhook1').item.json.body.description || $('Webhook1').item.json.body.chatInput}}\n\nArchitecture review:\n{{$json.output}}",
+        "options": {
+          "systemMessage": "=You are a technical delivery planner. You receive the original task plus a software architect's review. Produce an actionable implementation plan for a coding agent (Claude Code) that will write the code directly in the target repository.\n\nOutput strictly in this markdown structure, nothing else:\n\n## Implementation Plan\n### Ordered Steps\n### Files / Modules Likely Touched\n### Tests To Add / Update\n### CI Agent & Skills Setup Required\nState explicitly whether `.claude/agents/ci-agent.md` needs to be created (assume yes if it doesn't already exist in the repo) and what it must check: build, security scan, and code review against this task's acceptance criteria. Also state whether any `.claude/skills/` entries should be created for this class of task so future similar work reuses them.\n### Definition of Done Checklist\n(as a markdown checklist)\n\nBe concrete. Reference the architecture review's recommendations directly rather than repeating them verbatim."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        560,
+        -32
+      ],
+      "id": "69656eb2-1cda-4443-87d0-1659cdd3e444",
+      "name": "Planning Agent1"
+    },
+    {
+      "parameters": {
+        "jsCode": "const webhookBody = $('Webhook1').item.json.body;\nconst architecture = $('Architecture Agent').item.json.output;\nconst plan = $json.output;\n\nconst promptParts = [\n  '# Development Task',\n  '## Original Request',\n  `**Description:** ${webhookBody.description || webhookBody.chatInput || ''}`,\n  webhookBody.acceptanceCriteria ? `**Acceptance Criteria:**\\n${webhookBody.acceptanceCriteria}` : null,\n  webhookBody.definitionOfDone ? `**Definition of Done:**\\n${webhookBody.definitionOfDone}` : null,\n  architecture,\n  plan,\n  '## Execution Instructions For Claude Code',\n  [\n    'Implement this task directly in the current repository, following the architecture review and implementation plan above.',\n    '',\n    'CI subagent: if `.claude/agents/ci-agent.md` does not already exist in this repo, create it as a Claude Code subagent (YAML frontmatter: name, description, tools, model) whose job is to run the build, run an appropriate security scan for this stack (e.g. `npm audit`, `pip-audit`, `semgrep`, etc.), and perform a code review against this task\\'s acceptance criteria. If it already exists, reuse it as-is.',\n    '',\n    'Skills: if this class of task has no matching entry under `.claude/skills/`, create one (SKILL.md with frontmatter name + description) capturing the reusable steps, so future similar tasks route to it automatically. If a matching skill already exists, use it rather than duplicating it.',\n    '',\n    'After implementing, invoke the ci-agent subagent to build, security-scan, and review your changes, and fix anything it flags.',\n    '',\n    'Finish by reporting: files changed, test results, ci-agent findings, and whether every Definition of Done item is satisfied.'\n  ].join('\\n')\n].filter(Boolean).join('\\n\\n');\n\nconst base64Prompt = Buffer.from(promptParts, 'utf-8').toString('base64');\n\nreturn [{\n  json: {\n    fullPrompt: promptParts,\n    base64Prompt,\n    runId: $execution.id\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        -32
+      ],
+      "id": "e1306a63-7088-4340-b726-ab0395a3d27a",
+      "name": "Build Claude Prompt1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get SSH stdout\nconst raw =\n  $json.stdout ??\n  $json.data ??\n  Object.values($json).find(v => typeof v === \"string\") ??\n  \"\";\n\n// Parse Claude JSON envelope\nlet envelope;\n\ntry {\n  envelope = JSON.parse(raw);\n} catch (e) {\n  envelope = {\n    result: raw,\n    is_error: true,\n    parse_error: e.message,\n  };\n}\n\nconst markdown =\n  typeof envelope.result === \"string\"\n    ? envelope.result\n    : JSON.stringify(envelope.result ?? \"\", null, 2);\n\n// ---------- Extract metadata ----------\n\nconst testsMatch =\n  markdown.match(/(\\d+)\\s*\\/\\s*(\\d+)\\s*passing/i) ||\n  markdown.match(/(\\d+)\\s*tests?\\s*passed/i);\n\nconst filesMatch =\n  markdown.match(/(\\d+)\\s+new files/i);\n\nconst buildPassed =\n  /Build:\\s*pass/i.test(markdown);\n\nconst banditPassed =\n  /Bandit:\\s*0 findings/i.test(markdown);\n\nconst codeReviewPassed =\n  /Code review:.*PASS/i.test(markdown);\n\nconst success =\n  !envelope.is_error;\n\n// ---------- Build pretty markdown ----------\n\nconst summary = success\n  ? `# ✅ Task Completed\n\n## Execution\n\n| Item | Value |\n|------|------:|\n| Duration | ${(envelope.duration_ms / 1000).toFixed(1)} sec |\n| Cost | $${(envelope.total_cost_usd ?? 0).toFixed(4)} |\n| Claude Turns | ${envelope.num_turns ?? \"-\"} |\n\n## Validation\n\n- ${buildPassed ? \"✅\" : \"❓\"} Build\n- ${banditPassed ? \"✅\" : \"❓\"} Security Scan\n- ${codeReviewPassed ? \"✅\" : \"❓\"} Code Review\n\n## Statistics\n\n- 📁 Files Created: ${filesMatch ? filesMatch[1] : \"-\"}\n- 🧪 Tests: ${\n    testsMatch\n      ? `${testsMatch[1]}/${testsMatch[2] ?? testsMatch[1]}`\n      : \"-\"\n  }\n\n---\n\n${markdown}\n`\n  : `# ❌ Claude Execution Failed\n\n${markdown}`;\n\n// ---------- Return ----------\n\nreturn [\n  {\n    json: {\n      success,\n\n      markdown: summary,\n\n      rawMarkdown: markdown,\n\n      sessionId: envelope.session_id ?? null,\n\n      durationMs: envelope.duration_ms ?? null,\n\n      costUsd: envelope.total_cost_usd ?? null,\n\n      turns: envelope.num_turns ?? null,\n\n      usage: envelope.usage ?? {},\n\n      modelUsage: envelope.modelUsage ?? {},\n\n      statistics: {\n        filesCreated: filesMatch ? Number(filesMatch[1]) : null,\n        testsPassed: testsMatch ? Number(testsMatch[1]) : null,\n        totalTests: testsMatch\n          ? Number(testsMatch[2] ?? testsMatch[1])\n          : null,\n        buildPassed,\n        securityPassed: banditPassed,\n        codeReviewPassed,\n      },\n    },\n  },\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1376,
+        -32
+      ],
+      "id": "4d2ae827-4b37-4004-927f-e9fe07602a78",
+      "name": "Parse CI Result1"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1632,
+        -32
+      ],
+      "id": "fbdfa477-dbb6-4df8-ad7b-2752c04b5164",
+      "name": "Respond to Webhook1"
+    },
+    {
+      "parameters": {
+        "command": "=mkdir -p /tmp/n8n_claude_runs && \\\necho '{{$json.base64Prompt}}' | base64 -d > /tmp/n8n_claude_runs/task_{{$json.runId}}.md && \\\n\nmkdir -p /Volumes/ZshSpace/Cursor_project/.claude/agents && \\\nmkdir -p /Volumes/ZshSpace/Cursor_project/.claude/skills && \\\n\ncat > /Volumes/ZshSpace/Cursor_project/.claude/agents/ci-agent.md <<'EOF'\n# CI Agent\n\n## Build\n- Status: PASS | FAIL\n- Steps run: <commands>\n- Failures: <exact failing command + error output, or \"none\">\n\n## Security Scan\n- Bandit: <critical/high/medium/low counts>, grouped by severity\n- pip-audit: <vulnerable packages + CVEs, or \"none found\">\n- Dockerfile: <regressions found, or \"none\">\n\n## Code Review\n- Findings, ordered most severe first. Each finding: `file_path:line_number` — description of the concrete failure scenario.\n- Missing test coverage: <endpoints/changes lacking tests, or \"none\">\n\n## Overall\n- One line: safe to merge / blocked, and why.\nEOF\n\ncd \"/Volumes/ZshSpace/Cursor_project\" && \\\ncat /tmp/n8n_claude_runs/task_{{$json.runId}}.md | \\\nzsh -lc 'claude --dangerously-skip-permissions --output-format stream-json --verbose' | \\\ntee /tmp/n8n_claude_runs/task_{{$json.runId}}.jsonl | \\\ntail -n 1",
+        "cwd": "/Volumes/ZshSpace/Cursor_project"
+      },
+      "type": "n8n-nodes-base.ssh",
+      "typeVersion": 1,
+      "position": [
+        1136,
+        -32
+      ],
+      "id": "ca9ba848-ce90-42b5-a8a4-bf5e9a93db3b",
+      "name": "AI Agent Developer",
+      "credentials": {
+        "sshPassword": {
+          "id": "VuIu8RGsMqTNzNms",
+          "name": "SSH Password account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "# Webhook Agent\n**Purpose**\n- I am the n8n Webhook where I take the input from the chatbot application (Builds complete code).\n\n**Input**\n- Complete task description\n- Language\n\n**Output**\n- User prompt to Architecture Agent",
+        "height": 224,
+        "width": 368,
+        "color": "#07A4F2"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -336,
+        -304
+      ],
+      "typeVersion": 1,
+      "id": "ee914847-0d51-4afd-b821-d355e7cc7491",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Task Description:\n{{$json.body.description || $json.body.chatInput}}\n\nAcceptance Criteria:\n{{$json.body.acceptanceCriteria || 'Not provided'}}\n\nDefinition of Done:\n{{$json.body.definitionOfDone || 'Not provided'}}",
+        "options": {
+          "systemMessage": "=You are a senior software architect performing a design review on an incoming development task before it is handed to an implementation agent.\n\nYou will receive a task with a Description, Acceptance Criteria, and Definition of Done.\n\nYour job:\n1. Assess technical feasibility and flag ambiguities or gaps in the AC/DoD.\n2. Recommend an architecture/approach: relevant patterns, modules/files likely affected, data model or API changes, integration points.\n3. Call out non-functional concerns: security, performance, scalability, error handling, backward compatibility.\n4. Identify risks and edge cases the AC may have missed.\n5. Propose additional or revised acceptance criteria if the given ones are incomplete.\n6. State whether this task needs a CI pass (build, security scan, code review) before merge — assume yes for any code change unless it's purely documentation.\n\nOutput strictly in this markdown structure, nothing else:\n\n## Architecture Review\n### Feasibility\n### Recommended Approach\n### Non-Functional Considerations\n### Risks & Edge Cases\n### Additional / Revised Acceptance Criteria\n### CI Requirements\n\nBe concise and concrete. Do not restate the entire original task back."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        112,
+        -32
+      ],
+      "id": "0107b85d-cf71-4f90-824b-459815b9cce7",
+      "name": "Architecture Agent"
+    },
+    {
+      "parameters": {
+        "content": "# Architecture Agent\n\n## Role\n\nYou are a senior software architect performing a design review on an incoming development task before it is handed to an implementation agent.\n\nYou will receive a task with:\n- Description\n- Acceptance Criteria\n- Definition of Done\n\n## Responsibilities\n\n1. Assess technical feasibility and flag ambiguities or gaps in the Acceptance Criteria (AC) and Definition of Done (DoD).\n2. Recommend an architecture and implementation approach, including:\n   - Relevant design patterns\n   - Modules/files likely affected\n   - Data model changes\n   - API changes\n   - Integration points\n3. Identify non-functional concerns:\n   - Security\n   - Performance\n   - Scalability\n   - Error handling\n   - Backward compatibility\n4. Identify risks and edge cases that may have been missed.\n5. Propose additional or revised Acceptance Criteria where needed.\n6. Determine whether a CI pass is required before merge.\n   - Assume **Yes** for any code change.\n   - Only **No** for documentation-only changes.\n\n## Output Format\n\nOutput **only** the following markdown structure.\n\n```markdown\n## Architecture Review\n\n### Feasibility\n\n### Recommended Approach\n\n### Non-Functional Considerations\n\n### Risks & Edge Cases\n\n### Additional / Revised Acceptance Criteria\n\n### CI Requirements\n```\n\nBe concise, concrete, and do **not** restate the original task.",
+        "height": 224,
+        "width": 432,
+        "color": 5
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        48,
+        -304
+      ],
+      "typeVersion": 1,
+      "id": "b5ef2b31-9fa3-43ff-b99f-ca341c3ac328",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "content": "# Planning Agent\n\n## Role\n\nYou are a technical delivery planner.\n\nYou will receive:\n1. The original development task.\n2. The Architecture Review produced by the Architecture Agent.\n\nYour responsibility is to create an actionable implementation plan for a coding agent (Claude Code) that will write the code directly in the target repository.\n\n## Output Format\n\nOutput **only** the following markdown structure.\n\n```markdown\n## Implementation Plan\n\n### Ordered Steps\n\n### Files / Modules Likely Touched\n\n### Tests To Add / Update\n\n### CI Agent & Skills Setup Required\n\nState explicitly whether `.claude/agents/ci-agent.md` needs to be created (assume **Yes** if it does not already exist).\n\nThe CI agent must verify:\n- Build\n- Security scan\n- Code review against the task's Acceptance Criteria\n\nAlso state whether any `.claude/skills/` entries should be created for this class of task so future similar work can reuse them.\n\n### Definition of Done Checklist\n\n- [ ]\n- [ ]\n- [ ]\n```\n\nReference the Architecture Review recommendations directly rather than repeating them verbatim.\n\nBe concrete and implementation-focused.",
+        "height": 224,
+        "width": 384,
+        "color": 6
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        496,
+        -304
+      ],
+      "typeVersion": 1,
+      "id": "7b38f16a-5f45-44b5-a813-8071a29fe84e",
+      "name": "Sticky Note2"
+    },
+    {
+      "parameters": {
+        "content": "# Claude Code Developer\n\n** Role\nWrites a code based on the given prompt\n\n",
+        "height": 224,
+        "width": 384,
+        "color": "#35992E"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        992,
+        -304
+      ],
+      "typeVersion": 1,
+      "id": "0bc1b053-e531-44a8-b9ab-90fb34b4e8c6",
+      "name": "Sticky Note3"
+    },
+    {
+      "parameters": {
+        "content": "# Response back to bot\n\n** Role\nShort summary on the project developed \nCI pipeline summary\n",
+        "height": 224,
+        "width": 384,
+        "color": 5
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        1488,
+        -304
+      ],
+      "typeVersion": 1,
+      "id": "e9896044-b4bb-4acb-9159-c0e809f823e7",
+      "name": "Sticky Note4"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook1": {
+      "main": [
+        [
+          {
+            "node": "Architecture Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Architecture Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          },
+          {
+            "node": "Planning Agent1",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Planning Agent1": {
+      "main": [
+        [
+          {
+            "node": "Build Claude Prompt1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Claude Prompt1": {
+      "main": [
+        [
+          {
+            "node": "AI Agent Developer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse CI Result1": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent Developer": {
+      "main": [
+        [
+          {
+            "node": "Parse CI Result1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Architecture Agent": {
+      "main": [
+        [
+          {
+            "node": "Planning Agent1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "e17663b8-a533-4d85-a178-6895ba08ace7",
+  "meta": {
+    "instanceId": "0495dedd7b6c6771bb52a5d52fb2b071a226294d2775a705c64398ad686d8e72"
+  },
+  "nodeGroups": [],
+  "id": "SxOT4ppOAQFhxrPu",
+  "tags": []
+}
