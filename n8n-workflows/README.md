@@ -2,7 +2,7 @@
 
 An n8n workflow that turns a chatbot task description into working code. It runs the request through an architecture review and an implementation plan, hands the resulting prompt to [Claude Code](https://docs.claude.com/en/docs/claude-code) over SSH to write the code, then parses the CI/build output and replies to the caller with a summary.
 
-![Workflow overview](./Screenshot%202026-08-01%20at%208.09.27%20PM.png)
+![Workflow overview](./Screenshot%202026-08-01%20at%208.09.27%E2%80%AFPM.png)
 
 ## Pipeline
 
